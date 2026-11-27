@@ -10,21 +10,6 @@ Aplikasi desktop berbasis **Java Swing** untuk mencatat pemasukan dan pengeluara
 
 ---
 
-## Daftar Isi
-
-1. [Deskripsi Singkat](#1-deskripsi-singkat)
-2. [Fitur](#2-fitur)
-3. [Teknologi yang Digunakan](#3-teknologi-yang-digunakan)
-4. [Pemenuhan Ketentuan Tugas](#4-pemenuhan-ketentuan-tugas)
-5. [Struktur Project](#5-struktur-project)
-6. [Rancangan Database](#6-rancangan-database)
-7. [Cara Menjalankan](#7-cara-menjalankan)
-8. [Penjelasan Implementasi](#8-penjelasan-implementasi)
-9. [Hasil Pengujian (Screenshot)](#9-hasil-pengujian-screenshot)
-10. [Kesimpulan](#10-kesimpulan)
-
----
-
 ## 1. Deskripsi Singkat
 
 Aplikasi ini memungkinkan pengguna mengelola catatan keuangan pada beberapa dompet (misalnya Tunai dan Rekening). Setiap transaksi pemasukan atau pengeluaran otomatis memperbarui saldo dompet terkait, dan pengguna dapat memindahkan dana antar dompet melalui fitur transfer.
@@ -65,24 +50,24 @@ Seluruh akses database dijalankan pada **thread terpisah** agar antarmuka tidak 
 ```
 KeuanganPribadi/
 ├── lib/
-│   └── mysql-connector-j-x.x.x.jar      # driver JDBC
+│   └── mysql-connector-j-x.x.x.jar      
 ├── sql/
-│   └── schema.sql                       # skrip pembuatan database, tabel, dan data awal
-├── screenshots/                         # tangkapan layar untuk README (01.png s.d. 10.png)
+│   └── schema.sql                       
+├── screenshots/                         
 ├── src/
 │   ├── db/
-│   │   └── DBConnection.java            # pembuat koneksi ke database
+│   │   └── DBConnection.java            
 │   ├── model/
-│   │   ├── Dompet.java                  # representasi tabel dompet
-│   │   ├── Kategori.java                # representasi tabel kategori
-│   │   └── Transaksi.java               # representasi tabel transaksi
+│   │   ├── Dompet.java                  
+│   │   ├── Kategori.java                
+│   │   └── Transaksi.java               
 │   ├── dao/
-│   │   ├── DompetDAO.java               # pembacaan data dompet
-│   │   ├── KategoriDAO.java             # pembacaan data kategori
-│   │   └── TransaksiDAO.java            # CRUD, transaksi database, dan transfer
+│   │   ├── DompetDAO.java               
+│   │   ├── KategoriDAO.java             
+│   │   └── TransaksiDAO.java            
 │   ├── ui/
-│   │   └── MainFrame.java               # GUI Swing dan pengelolaan thread
-│   └── Main.java                        # titik masuk aplikasi
+│   │   └── MainFrame.java               
+│   └── Main.java                        
 └── README.md
 ```
 
@@ -154,93 +139,7 @@ public static Connection getConnection() throws SQLException {
     return DriverManager.getConnection(URL, USER, PASSWORD);
 }
 ```
-
-### 8.2 DAO, `PreparedStatement`, dan `ResultSet`
-
-Seluruh perintah SQL dikumpulkan pada kelas DAO. Parameter diberikan melalui tanda `?` dan `setXxx(...)` sehingga aman dari *SQL injection*. Hasil `SELECT` dibaca baris demi baris melalui `ResultSet`.
-
-```java
-String sql = "SELECT t.id, t.dompet_id, t.kategori_id, t.jumlah, t.keterangan, t.tanggal, "
-           + "       d.nama AS nama_dompet, k.nama AS nama_kategori, k.tipe "
-           + "FROM transaksi t "
-           + "JOIN dompet d   ON d.id = t.dompet_id "
-           + "JOIN kategori k ON k.id = t.kategori_id "
-           + "ORDER BY t.tanggal DESC, t.id DESC";
-try (Connection con = DBConnection.getConnection();
-     PreparedStatement ps = con.prepareStatement(sql);
-     ResultSet rs = ps.executeQuery()) {
-    while (rs.next()) {
-        list.add(mapRow(rs));
-    }
-}
-```
-
-### 8.3 Transaksi Database (commit dan rollback)
-
-Operasi yang mengubah lebih dari satu data dibungkus oleh method `dalamTransaksi`. Seluruh perintah di dalamnya dijalankan pada koneksi yang sama dengan `autoCommit` dimatikan; bila terjadi kegagalan, `rollback()` membatalkan semua perubahan.
-
-```java
-private <T> T dalamTransaksi(Aksi<T> aksi) throws SQLException {
-    try (Connection con = DBConnection.getConnection()) {
-        con.setAutoCommit(false);
-        try {
-            T hasil = aksi.jalankan(con);
-            con.commit();
-            return hasil;
-        } catch (SQLException | RuntimeException e) {
-            con.rollback();
-            throw e;
-        }
-    }
-}
-```
-
-Penggunaannya pada fitur transfer antar dompet:
-
-```java
-public void transfer(int dariId, int keId, BigDecimal jumlah, LocalDate tanggal) throws SQLException {
-    dalamTransaksi(con -> {
-        int katKeluar = ambilIdKategori(con, "Transfer");
-        int katMasuk  = ambilIdKategori(con, "Transfer Masuk");
-        simpanBaris(con, new Transaksi(dariId, katKeluar, jumlah, "Transfer keluar", tanggal));
-        simpanBaris(con, new Transaksi(keId,   katMasuk,  jumlah, "Transfer masuk",  tanggal));
-        ubahSaldo(con, dariId, "PENGELUARAN", jumlah, 1);
-        ubahSaldo(con, keId,   "PEMASUKAN",   jumlah, 1);
-        pastikanSaldoCukup(con, dariId);   // jika saldo negatif, seluruhnya di-rollback
-        return null;
-    });
-}
-```
-
-Dua baris transaksi dan dua pembaruan saldo diperlakukan sebagai satu kesatuan. Apabila saldo dompet asal tidak mencukupi, `SQLException` dilempar dan tidak ada satu pun perubahan yang tersimpan. Untuk operasi ubah dan hapus, baris transaksi dikunci dengan `SELECT ... FOR UPDATE` agar tidak diubah thread lain pada saat yang sama.
-
-### 8.4 Pola Thread: DB di Thread, lalu `invokeLater`, lalu UI
-
-Akses database dijalankan pada `ExecutorService` bertipe *single thread* sehingga operasi berjalan berurutan dan tidak pernah dijalankan di EDT. Hasilnya dikembalikan ke EDT melalui `SwingUtilities.invokeLater`.
-
-```java
-private void jalankan(String pesanProses, String pesanSukses, Callable<Data> kerja) {
-    setSibuk(true, pesanProses);                    // (1) EDT: disable tombol + label "Saving…"
-
-    pool.submit(() -> {                             // (2) thread background: akses database
-        try {
-            Data hasil = kerja.call();
-            SwingUtilities.invokeLater(() -> {      // (3) kembali ke EDT: perbarui UI
-                tampilkan(hasil);
-                setSibuk(false, pesanSukses);
-            });
-        } catch (Exception ex) {
-            SwingUtilities.invokeLater(() -> {
-                setSibuk(false, "Gagal: " + ex.getMessage());
-                JOptionPane.showMessageDialog(this, ex.getMessage(),
-                        "Terjadi kesalahan", JOptionPane.ERROR_MESSAGE);
-            });
-        }
-    });
-}
-```
-
-### 8.5 Alur Klik Tombol Simpan
+### 8.2 Alur Klik Tombol Simpan
 
 1. **EDT**: input divalidasi, tombol dinonaktifkan, dan label status berubah menjadi "Saving…".
 2. **Thread background**: `TransaksiDAO.insert()` menyimpan transaksi sekaligus memperbarui saldo dalam satu transaksi database, kemudian data terbaru dibaca ulang.
@@ -302,7 +201,3 @@ Penghapusan transaksi dilakukan dalam satu transaksi database dan mengembalikan 
 **Isi tabel `dompet` setelah hapus** (saldo kembali ke kondisi sebelum transaksi)
 
 ![Isi tabel dompet setelah hapus](screenshots/10.png)
-
-## 10. Kesimpulan
-
-Proyek ini menunjukkan penerapan konsep thread dan database pada aplikasi Java Swing. Penggunaan DAO memisahkan logika akses data dari antarmuka, `PreparedStatement` menjaga keamanan dan kerapian perintah SQL, serta transaksi database (`commit` dan `rollback`) menjaga konsistensi saldo ketika terjadi kegagalan. Pola eksekusi database pada `ExecutorService` yang dilanjutkan dengan `SwingUtilities.invokeLater` membuat antarmuka tetap responsif tanpa melanggar aturan bahwa hanya EDT yang boleh mengubah komponen Swing.
